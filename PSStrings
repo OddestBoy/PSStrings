@@ -1,0 +1,127 @@
+param (
+    [Parameter(ValueFromPipeline,HelpMessage="Path of file to process")][String]$Path,
+    [Alias("n")][Parameter(HelpMessage="Minimum number of characters to match (default 4)")][Int]$MinLength = 4,
+    [Alias("t")][validateset(8,10,16)][parameter(HelpMessage="Print the location of the string, in base 8, 10, or 16")][Int]$LineNumbers = 0,
+    [Alias("r")][parameter(HelpMessage="An additional regex string to match against, after length")][String]$AdditionalRegex,
+    [Alias("i")][parameter(HelpMessage="Get file metadata")][Switch]$Info,
+    [Alias("f")][parameter(HelpMessage="Flag interesting strings (also turns on line numbers)")][Switch]$FlagStrings,
+    [Alias("e")][parameter(HelpMessage="Export report to file (optionally provide path)")][String]$Export=$PSScriptRoot
+)
+$ErrorActionPreference = 'SilentlyContinue'
+if(!(Test-Path $Path)){
+    Write-Error "Invalid input path"
+    Exit
+}
+if($Export){
+    if(Test-Path $Export){
+        $Folder = "$Export\$(Get-Date -format yyyyMMddHHmmss)_STRINGS"
+        New-Item $Folder -ItemType Directory
+    } else {
+        Write-Host "Invalid export path!"
+        Exit
+    }
+}
+if($FlagStrings -and $LineNumbers -eq 0){ #set decimal line numbers, if interesting strings specified but no numbering chosen
+    $LineNumbers = 10
+}
+$FlaggableStrings = @{
+    "PossibleURL"="https?://.*\b"
+    "ProcessInjectionRelatedString"="malloc|virtualallocex|writeprocessmemory|createremotethread|loadlibrary(a|w)"
+    "PossibleDLLImport"="[.]dll"
+    "EXERelated"="this program (must|cannot) be run (in dos mode|under win32)"
+    "ChrBrowserPWDB"="\\AppData\\Local\\.*\\.*\\User Data\\Default\\Login Data"
+    "FFBrowserPWDB"="\\Mozilla\\Firefox\\Profiles\\"
+    "SHA265"="^[a-z0-9]{64}$"
+    "SHA1"="^[a-z0-9]{40}$"
+    "ShellMentioned"="powershell|cmd|mshta"
+    "DefenderExclusion"="mppreference|\\Microsoft\\Windows Defender\\Exclusions\\"
+    "DefenderExecutable"="mpdefender|msmp.*[.]exe|sense.*[.]exe"
+}
+$FlaggedStrings = @()
+$RegexString = "\b[ -~]{$MinLength,}\b"
+$FileContent = Get-content $Path
+$FoundStrings = 0
+if($LineNumbers -eq 0){$Prepend = ""}
+for ($i = 0; $i -lt $FileContent.Count; $i++) {
+    $FoundMatches = [regex]::Matches($FileContent[$i],$RegexString)
+    if($FoundMatches){
+        if($LineNumbers -ne 0){
+            switch ($LineNumbers) {#formats the line number in the appropriate base
+                8 {$Prepend = [Convert]::ToString("$i",8)+" "}
+                10 {$Prepend = "$i "} 
+                16 {$Prepend = [Convert]::ToString("$i",16)+" "}
+            }
+        }
+        if($AdditionalRegex){
+            Foreach($Match in $FoundMatches.Value){
+                if($Match -match $AdditionalRegex){
+                    Write-Output "$Prepend$Match"
+                    if($Export){Write-Output "$Prepend$Match" | Out-file "$Folder\Strings.txt" -Append}
+                    if($FlagStrings -and $Match){
+                        foreach($FlaggableString in $FlaggableStrings.Keys){
+                            if($Match -match $FlaggableStrings[$FlaggableString]){
+                                Write-Host "$Prepend - $FlaggableString - $($FlaggableStrings[$FlaggableString]) - $Match" -ForegroundColor Yellow
+                                $FlaggedStrings += "$Prepend - $FlaggableString - $($FlaggableStrings[$FlaggableString]) - $Match"
+                            }
+                        }
+                    }
+                    $FoundStrings += 1
+                }
+            }
+        }else{
+            Foreach($Match in $FoundMatches.Value){
+                    Write-Output "$Prepend$Match"
+                    if($Export){Write-Output "$Prepend$Match" | Out-file "$Folder\Strings.txt" -Append}
+                    if($FlagStrings -and $Match){
+                        foreach($FlaggableString in $FlaggableStrings.Keys){
+                            if($Match -match $FlaggableStrings[$FlaggableString]){
+                                Write-Host "$Prepend - $FlaggableString - $($FlaggableStrings[$FlaggableString]) - $Match" -ForegroundColor Yellow
+                                $FlaggedStrings += "$Prepend - $FlaggableString - $($FlaggableStrings[$FlaggableString]) - $Match"
+                            }
+                        }
+                    }
+                    $FoundStrings += 1
+            }
+        }
+    }
+}
+if($Info){
+    $Signature = Get-AuthenticodeSignature $Path
+    $Metadata = Get-ItemProperty $Path
+    $Hash = (Get-FileHash $Path).Hash
+    Write-Output "
+Report Time: $(Get-date -format "yyyy-MM-ddTHH:mm:ss")
+Name: $($Metadata.Name)
+Found: $FoundStrings strings
+Internal Name: $($Metadata.VersionInfo.InternalName)
+SHA256: $Hash
+File Description: $($Metadata.VersionInfo.FileDescription)
+File Size: $($Metadata.Length / 1000)KB
+Last Write: $($Metadata.LastWriteTime)
+Last Access: $($Metadata.LastAccessTime)
+Signature Status: $($Signature.Status) - $($Signature.StatusMessage)
+Signer Certificate: 
+$($Signature.SignerCertificate)
+"
+if($Export){
+    Write-Output "
+Report Time: $(Get-date -format "yyyy-MM-ddTHH:mm:ss")
+Name: $($Metadata.Name)
+Found: $FoundStrings strings
+Internal Name: $($Metadata.VersionInfo.InternalName)
+SHA256: $Hash
+File Description: $($Metadata.VersionInfo.FileDescription)
+File Size: $($Metadata.Length / 1000)KB
+Last Write: $($Metadata.LastWriteTime)
+Last Access: $($Metadata.LastAccessTime)
+Signature Status: $($Signature.Status) - $($Signature.StatusMessage)
+Signer Certificate: 
+$($Signature.SignerCertificate)
+" | Out-File "$Folder\Report.txt" 
+}
+}
+
+if($FlagStrings){
+    Write-Output $FlaggedStrings
+    if($Export){Write-Output $FlaggedStrings | Out-File "$Folder\InterestingStrings.txt"}
+}
